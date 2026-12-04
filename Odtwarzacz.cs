@@ -78,27 +78,151 @@ sealed class Odtwarzacz : IDisposable
     {
         var (vlc, zapisanoCache) = await Task.Run(() =>
         {
-            PrzywrocDatyPlikowLibVlc();
-            Core.Initialize(FolderLibVlc);
+            var czas = System.Diagnostics.Stopwatch.StartNew();
+            _folderVlc = WybierzFolderLibVlc(out string skad);
+            Core.Initialize(_folderVlc);
             // Bez plugins.dat LibVLC ładuje przy starcie wszystkie ~300 bibliotek wtyczek, a Defender
             // skanuje każdą — pierwszy start trwał przez to ~30 s. Z plikiem ładuje 2, resztę w razie potrzeby.
             bool bezCache = !File.Exists(PlikCache) && Konfiguracja.FolderZapisywalny(FolderWtyczek);
             var opcje = OpcjeSilnika(wyrownywanie);
-            return (new LibVLC(bezCache ? [.. opcje, "--reset-plugins-cache"] : opcje), bezCache);
+            var vlc = new LibVLC(bezCache ? [.. opcje, "--reset-plugins-cache"] : opcje);
+            ZapiszDziennikStartu(skad, czas.Elapsed);
+            return (vlc, bezCache);
         });
         if (!zapisanoCache && CacheNieaktualny()) _ = Task.Run(PrzygotujCacheWtyczek);
         return new Odtwarzacz(vlc, wyrownywanie, ui);
     }
 
-    static string FolderLibVlc => Path.Combine(AppContext.BaseDirectory, "libvlc",
-        System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch
-        {
-            System.Runtime.InteropServices.Architecture.Arm64 => "win-arm64",
-            System.Runtime.InteropServices.Architecture.X86 => "win-x86",
-            _ => "win-x64"
-        });
-    static string FolderWtyczek => Path.Combine(FolderLibVlc, "plugins");
+    static string Architektura => System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch
+    {
+        System.Runtime.InteropServices.Architecture.Arm64 => "win-arm64",
+        System.Runtime.InteropServices.Architecture.X86 => "win-x86",
+        _ => "win-x64"
+    };
+    static string FolderLibVlcProgramu => Path.Combine(AppContext.BaseDirectory, "libvlc", Architektura);
+    static string FolderDanychLokalnych => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SimpleRadioPlayer");
+
+    /// <summary>Folder LibVLC, z którego naprawdę startuje silnik: programu albo kopia w profilu użytkownika.</summary>
+    static string _folderVlc = FolderLibVlcProgramu;
+    static string FolderWtyczek => Path.Combine(_folderVlc, "plugins");
     static string PlikCache => Path.Combine(FolderWtyczek, "plugins.dat");
+
+    /// <summary>
+    /// plugins.dat pasuje tylko do dokładnych dat plików wtyczek. Eksplorator Windows rozpakowuje ZIP
+    /// z datami w czasie lokalnym, więc po budowaniu w innej strefie (GitHub Actions = UTC) daty
+    /// przesuwają się o kilka godzin i cache przestaje działać — LibVLC skanuje wtedy przy każdym starcie
+    /// ~190 bibliotek, a antywirus każdą z nich (na słabszym komputerze minutami, bez żadnego błędu).
+    /// wydanie.ps1 zapisuje datę docelową w libvlc\&lt;arch&gt;\daty-plikow.txt. Przywracamy ją w folderze programu;
+    /// gdy zwykły użytkownik nie może tam pisać (Program Files, udział sieciowy), robimy raz kopię LibVLC
+    /// w %LOCALAPPDATA% — program nie może wymagać uruchomienia jako administrator.
+    /// </summary>
+    static string WybierzFolderLibVlc(out string opis)
+    {
+        string program = FolderLibVlcProgramu;
+        if (DataDocelowa(program) is not { } data)
+        {
+            opis = "folder programu (bez znacznika dat — build lokalny)";
+            return program;
+        }
+        if (DatyZgodne(program, data)) { opis = "folder programu, daty zgodne"; return program; }
+        if (UstawDaty(program, data)) { opis = "folder programu, daty przywrócone"; return program; }
+
+        string baza = Path.Combine(FolderDanychLokalnych, "libvlc");
+        string kopia = Path.Combine(baza, $"{AktualizacjeProgramu.BiezacaWersja.ToString(3)}-{Architektura}");
+        try
+        {
+            if (!DatyZgodne(kopia, data))
+            {
+                if (Directory.Exists(kopia)) Directory.Delete(kopia, true);
+                KopiujFolder(program, kopia);
+                if (!UstawDaty(kopia, data))
+                {
+                    opis = "folder programu tylko do odczytu, a kopii nie udało się przygotować";
+                    return program;
+                }
+            }
+            // Kopie po poprzednich wersjach programu są już niepotrzebne
+            foreach (var stara in Directory.GetDirectories(baza))
+                if (!string.Equals(stara, kopia, StringComparison.OrdinalIgnoreCase))
+                    try { Directory.Delete(stara, true); } catch { }
+            opis = "kopia w profilu użytkownika (folder programu tylko do odczytu): " + kopia;
+            return kopia;
+        }
+        catch (Exception ex)
+        {
+            opis = "folder programu tylko do odczytu, kopia nieudana: " + ex.Message;
+            return program;
+        }
+    }
+
+    static DateTime? DataDocelowa(string folder)
+    {
+        try
+        {
+            string znacznik = Path.Combine(folder, "daty-plikow.txt");
+            if (File.Exists(znacznik) && DateTime.TryParse(File.ReadAllText(znacznik).Trim(), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var data))
+                return data;
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>plugins.dat dostaje datę na samym końcu, więc przerwane ustawianie dat nie wygląda na zakończone.</summary>
+    static bool DatyZgodne(string folder, DateTime data)
+    {
+        string cache = Path.Combine(folder, "plugins", "plugins.dat");
+        string rdzen = Path.Combine(folder, "libvlccore.dll");
+        return File.Exists(cache) && File.Exists(rdzen) && File.Exists(Path.Combine(folder, "libvlc.dll"))
+               && File.GetLastWriteTimeUtc(cache) == data && File.GetLastWriteTimeUtc(rdzen) == data;
+    }
+
+    static bool UstawDaty(string folder, DateTime data)
+    {
+        try
+        {
+            string cache = Path.Combine(folder, "plugins", "plugins.dat");
+            foreach (var plik in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+                if (!string.Equals(plik, cache, StringComparison.OrdinalIgnoreCase))
+                    File.SetLastWriteTimeUtc(plik, data);
+            File.SetLastWriteTimeUtc(cache, data);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    static void KopiujFolder(string zrodlo, string cel)
+    {
+        foreach (var katalog in Directory.EnumerateDirectories(zrodlo, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(cel, Path.GetRelativePath(zrodlo, katalog)));
+        Directory.CreateDirectory(cel);
+        foreach (var plik in Directory.EnumerateFiles(zrodlo, "*", SearchOption.AllDirectories))
+        {
+            string docelowy = Path.Combine(cel, Path.GetRelativePath(zrodlo, plik));
+            File.Copy(plik, docelowy, true);
+            File.SetAttributes(docelowy, FileAttributes.Normal);   // kopia z udziału bywa tylko do odczytu
+        }
+    }
+
+    const int WpisowDziennika = 30;
+
+    /// <summary>Krótki dziennik startu silnika (ostatnie 30 uruchomień) — do diagnozy na cudzym komputerze.</summary>
+    static void ZapiszDziennikStartu(string skad, TimeSpan czas)
+    {
+        try
+        {
+            int wtyczki = System.Diagnostics.Process.GetCurrentProcess().Modules
+                .Cast<System.Diagnostics.ProcessModule>()
+                .Count(m => m.FileName.StartsWith(FolderWtyczek, StringComparison.OrdinalIgnoreCase));
+            Directory.CreateDirectory(FolderDanychLokalnych);
+            string plik = Path.Combine(FolderDanychLokalnych, "start-silnika.log");
+            var wpisy = File.Exists(plik) ? File.ReadAllLines(plik).TakeLast(WpisowDziennika - 1).ToList() : [];
+            wpisy.Add($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} v{AktualizacjeProgramu.BiezacaWersja.ToString(3)} " +
+                      $"start {czas.TotalSeconds:0.0} s, wczytanych wtyczek {wtyczki}, {skad}");
+            File.WriteAllLines(plik, wpisy);
+        }
+        catch { }
+    }
 
     /// <summary>
     /// Cache unieważniają zmienione daty plików (np. ZIP zaokrągla je do 2 s) — wtedy LibVLC
@@ -116,33 +240,12 @@ sealed class Odtwarzacz : IDisposable
         catch { return false; }
     }
 
-    /// <summary>
-    /// plugins.dat pasuje tylko do dokładnych dat plików wtyczek. Eksplorator Windows rozpakowuje ZIP
-    /// z datami w czasie lokalnym, więc po budowaniu w innej strefie (GitHub Actions = UTC) daty
-    /// przesuwają się o kilka godzin i cache przestaje działać. wydanie.ps1 zapisuje datę docelową
-    /// w libvlc\daty-plikow.txt — przywrócenie jej trwa milisekundy, a pełne skanowanie wtyczek sekundy.
-    /// </summary>
-    static void PrzywrocDatyPlikowLibVlc()
-    {
-        try
-        {
-            string znacznik = Path.Combine(FolderLibVlc, "daty-plikow.txt");
-            if (!File.Exists(znacznik) || !File.Exists(PlikCache)) return;
-            if (!DateTime.TryParse(File.ReadAllText(znacznik).Trim(), System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var data)) return;
-            if (File.GetLastWriteTimeUtc(PlikCache) == data) return;     // daty już się zgadzają
-            foreach (var plik in Directory.EnumerateFiles(FolderLibVlc, "*", SearchOption.AllDirectories))
-                File.SetLastWriteTimeUtc(plik, data);
-        }
-        catch { }   // folder tylko do odczytu — LibVLC przeskanuje wtyczki jak bez cache
-    }
-
     /// <summary>Zapisuje plugins.dat. Wołane w tle po wykryciu nieaktualnego cache i przez build.bat (--przygotuj-wtyczki).</summary>
     public static void PrzygotujCacheWtyczek()
     {
         try
         {
-            Core.Initialize(FolderLibVlc);
+            Core.Initialize(_folderVlc);
             using var vlc = new LibVLC("--reset-plugins-cache", "--no-video", "--quiet");
         }
         catch { }
