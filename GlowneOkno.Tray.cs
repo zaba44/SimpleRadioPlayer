@@ -104,6 +104,7 @@ partial class GlowneOkno
         Activate();
         BringToFront();
         if (_pytanieOListachOdlozone) BeginInvoke(SprawdzTerminAktualizacjiList);
+        if (_bladSilnikaDoPokazania) BeginInvoke(PokazOknoBleduSilnika);
     }
 
     static string Skroc(string tekst, int max) => tekst.Length <= max ? tekst : tekst[..(max - 1)] + "…";

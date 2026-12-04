@@ -31,6 +31,8 @@ public partial class GlowneOkno : Form
         OdswiezPrzyciskEq();
         Autostart.OdswiezSciezke();
         UruchomSerwerPotoku();
+        // Błąd silnika z chwili, gdy okno nie było jeszcze widoczne — okno dialogowe dopiero teraz
+        Shown += (_, _) => { if (_bladSilnikaDoPokazania) BeginInvoke(PokazOknoBleduSilnika); };
     }
 
     protected override void SetVisibleCore(bool value)
@@ -58,12 +60,23 @@ public partial class GlowneOkno : Form
         _btnGraj.Enabled = _btnEq.Enabled = false;
         // Szybki start (typowo < 1 s) przechodzi bez komunikatu; przy dłuższym użytkownik ma wiedzieć, że program żyje
         var dlugiStart = new System.Windows.Forms.Timer { Interval = 1500 };
+        int tykniecia = 0;
         dlugiStart.Tick += (_, _) =>
         {
-            dlugiStart.Stop();
-            if (_odtw != null) return;
-            _lblTytul.Text = "Uruchamianie silnika dźwięku — pierwszy start może potrwać dłużej, bo Windows sprawdza pliki programu.";
-            _tray.Text = "Simple Radio Player — uruchamianie…";
+            if (_odtw != null || _bladSilnika != null) { dlugiStart.Stop(); return; }
+            tykniecia++;
+            if (tykniecia == 1)
+            {
+                _lblTytul.Text = "Uruchamianie silnika dźwięku — pierwszy start może potrwać dłużej, bo Windows sprawdza pliki programu.";
+                _tray.Text = "Simple Radio Player — uruchamianie…";
+                dlugiStart.Interval = 60_000;
+            }
+            else
+            {
+                // Po minucie to już nie zwykłe skanowanie — najczęściej antywirus trzyma pliki LibVLC
+                dlugiStart.Stop();
+                _lblTytul.Text = "Silnik dźwięku uruchamia się ponad minutę — sprawdź, czy program antywirusowy nie blokuje plików w folderze libvlc.";
+            }
         };
         dlugiStart.Start();
         try
@@ -76,11 +89,8 @@ public partial class GlowneOkno : Form
         {
             dlugiStart.Dispose();
             _postepStartu.Visible = false;
-            _lblTytul.Text = "";
-            UstawStatus("Błąd silnika audio: " + ex.Message);
-            if (Visible)
-                MessageBox.Show(this, "Nie udało się uruchomić LibVLC — sprawdź, czy obok programu jest folder libvlc.\n\n" + ex.Message,
-                    Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            PokazBladSilnika(ex);
+            UruchomSprawdzanieAktualizacji();    // nowsza wersja może być właśnie poprawką
             return;
         }
 

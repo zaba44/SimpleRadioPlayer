@@ -19,6 +19,7 @@ partial class GlowneOkno
     ContextMenuStrip _menuListy = null!;
     ComboBox _cmbLista = null!;
     Panel _pustyStan = null!;
+    ToolStripMenuItem _miBladSilnika = null!;
     ToolStripMenuItem _miPobierzListe = null!, _miAktualizujListy = null!, _miUsunListe = null!;
     readonly ToolTip _podpowiedzi = new();
 
@@ -90,6 +91,8 @@ partial class GlowneOkno
         pomoc.DropDownItems.Add("&Licencje i źródła danych", null, (_, _) => OtworzPlikLicencji());
         pomoc.DropDownItems.Add("&Kod źródłowy (GitHub)", null, (_, _) => OtworzAdres(AdresRepozytorium));
         pomoc.DropDownItems.Add("&Sprawdź aktualizacje", null, async (_, _) => await SprawdzAktualizacje(true));
+        _miBladSilnika = new ToolStripMenuItem("Błąd silnika dźwięku…", null, (_, _) => PokazOknoBleduSilnika()) { Visible = false };
+        pomoc.DropDownItems.Add(_miBladSilnika);
         pomoc.DropDownItems.Add(new ToolStripSeparator());
         pomoc.DropDownItems.Add("&O programie", null, (_, _) => PokazOProgramie());
 

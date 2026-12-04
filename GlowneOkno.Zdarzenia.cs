@@ -68,7 +68,9 @@ partial class GlowneOkno
             _kluczPanelu = s?.Klucz;
             OdswiezLogoPanelu();
         }
-        _lblTytul.Text = _odtw is { Tytul.Length: > 0 } ? "♪ " + _odtw.Tytul : s?.Info ?? "";
+        _lblTytul.Text = _bladSilnika != null ? "⚠ " + _bladSilnika
+            : _odtw is { Tytul.Length: > 0 } ? "♪ " + _odtw.Tytul : s?.Info ?? "";
+        _lblTytul.ForeColor = _bladSilnika != null ? Color.FromArgb(190, 40, 40) : SystemColors.GrayText;
         _podpowiedzi.SetToolTip(_lblTytul, _odtw is { Tytul.Length: > 0 } ? "Dwuklik albo prawy przycisk: kopiuj tytuł utworu" : "");
         _btnGraj.Text = gra ? "■" : "▶";
         _btnUlubiona.Enabled = _odtw?.Biezaca != null;
